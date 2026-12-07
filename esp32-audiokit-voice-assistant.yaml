@@ -1,190 +1,317 @@
+# Ai-Thinker ESP32 AudioKit (ESP32-A1S with AC101 codec) as media player and voice assistant.
+#
+# Needs these entries in secrets.yaml:
+#   wifi_ssid, wifi_password, fallback_ap_password, api_encryption_key
+#
+# OTA updates use the same encryption key as the API.
+#
+# Audio path: speaker and microphone share one full duplex I2S bus at 16 kHz / 16 bit. The ESP32 is
+# I2S primary, the AC101 derives its clocks from BCLK. Sample rate and bits per sample of the codec,
+# the speaker and the microphone must match; the ac101 component checks this when validating.
+#
+# For better music quality run the bus at 48000 and add a `platform: resampler` microphone that
+# converts to the 16 kHz voice assistant and micro_wake_word need (set sample_rate on the codec,
+# the i2s speaker, the i2s microphone and the media player pipelines).
+
 substitutions:
-  friendly_name: ESP32 AudioKit - voice assistant
+  name: esp32-audiokit-voice-assistant
+  friendly_name: ESP32 AudioKit
 
-  # Audiokit Buttons
-  KEY1: "36"
-  KEY2: "13" # may be in use for other purposes, see onboard config switch
-  KEY3: "19" # also activates LED D4 if pressed
-  KEY4: "23" # do not use on A1S V2.3 with initial pinout -> I2C ES8388
-  KEY5: "18" # do not use on A1S V2.3 with initial pinout -> I2C ES8388
-  KEY6: "5"  # do not use on A1S V2.3 with initial pinout -> I2S
+  # Buttons, active low with pull-ups on the board
+  KEY1: GPIO36  # input only
+  KEY3: GPIO19  # also drives LED D5
+  KEY4: GPIO23
+  KEY5: GPIO18
+  # KEY2 (GPIO13) depends on the onboard DIP switch, KEY6 (GPIO5) may be the headphone detect
 
-  # Audiokit LEDs
-  LED_D4: "22"
-  LED_D5: ${KEY3}
+  LED_D4: GPIO22  # active low
+  AMP_ENABLE: GPIO21  # speaker amplifier
+
+  I2C_SDA: GPIO33
+  I2C_SCL: GPIO32
+
+  I2S_LRCLK: GPIO26
+  I2S_BCLK: GPIO27
+  I2S_DOUT: GPIO25
+  I2S_DIN: GPIO35
+
+esphome:
+  name: ${name}
+  friendly_name: ${friendly_name}
+  min_version: 2026.11.0
 
 esp32:
   board: esp32dev
+  cpu_frequency: 240MHz
+  framework:
+    type: esp-idf
 
-esphome:
-  name: esp32-audiokit-voice-assistant
-  min_version: 2023.5.0
-
-  # enable amplifier
-  on_boot:
-    then:
-      - switch.turn_on: gpio_amp
+# The ESP32-A1S module carries PSRAM; audio buffers and micro_wake_word use it
+psram:
 
 external_components:
-  source:
-    type: git
-    url: https://github.com/sehraf/esphome-components
-    ref: main
-  components: [ac101]
-  refresh: 1s
+  - source: github://sehraf/esphome-components@main
+    components: [ac101]
 
-# Enable logging
 logger:
 
-# Enable Home Assistant API
 api:
   encryption:
-    key: "..."
+    key: !secret api_encryption_key
+  on_client_connected:
+    - if:
+        condition:
+          switch.is_on: wake_word_enabled
+        then:
+          - micro_wake_word.start:
+  on_client_disconnected:
+    - voice_assistant.stop:
+    - micro_wake_word.stop:
 
 ota:
-  password: "..."
+  - platform: esphome
+    encryption: {}  # uses the api encryption key
 
 wifi:
   ssid: !secret wifi_ssid
   password: !secret wifi_password
-
-  # Enable fallback hotspot (captive portal) in case wifi connection fails
   ap:
-    ssid: "Esp32-Audiokit-Voice-Assistant"
-    password: "..."
+    ssid: "${friendly_name} Fallback"
+    password: !secret fallback_ap_password
 
 captive_portal:
 
-status_led:
-  pin:
-    number: ${LED_D4}
-    inverted: true
-    allow_other_uses: true
+# --- Codec -----------------------------------------------------------------------------------------
 
-# buttons
-binary_sensor:
+i2c:
+  sda: ${I2C_SDA}
+  scl: ${I2C_SCL}
+
+i2s_audio:
+  - id: i2s_bus
+    i2s_lrclk_pin: ${I2S_LRCLK}
+    i2s_bclk_pin: ${I2S_BCLK}
+    # Keeps the bus at the fixed rate the AC101 is configured for
+    full_duplex: true
+
+audio_dac:
+  - platform: ac101
+    id: codec
+    sample_rate: 16000
+    bits_per_sample: 16bit
+    mic_gain: 39dB
+    mic_input: separate  # MIC1 -> right, MIC2 -> left channel
+    output: both
+
+select:
+  - platform: ac101
+    output:
+      name: Audio output
+    mic_input:
+      name: Microphone input
+
+number:
+  - platform: template
+    name: Microphone gain
+    icon: mdi:microphone-plus
+    entity_category: config
+    unit_of_measurement: dB
+    min_value: 0
+    max_value: 60
+    step: 3
+    initial_value: 39
+    optimistic: true
+    restore_value: true
+    on_value:
+      - audio_adc.set_mic_gain:
+          id: codec
+          mic_gain: !lambda return x;
+
+# --- Audio -----------------------------------------------------------------------------------------
+
+microphone:
+  - platform: i2s_audio
+    id: i2s_mic
+    i2s_audio_id: i2s_bus
+    adc_type: external
+    i2s_din_pin: ${I2S_DIN}
+    channel: right  # MIC1 with mic_input "separate"
+    sample_rate: 16000
+    bits_per_sample: 16bit
+
+speaker:
+  - platform: i2s_audio
+    id: i2s_speaker
+    i2s_audio_id: i2s_bus
+    dac_type: external
+    i2s_dout_pin: ${I2S_DOUT}
+    channel: stereo
+    sample_rate: 16000
+    bits_per_sample: 16bit
+    # Volume and mute of the media player end up in the codec
+    audio_dac: codec
+
+  # Announcements (TTS) and music play at the same time
+  - platform: mixer
+    id: audio_mixer
+    output_speaker: i2s_speaker
+    num_channels: 2
+    source_speakers:
+      - id: announcement_mixer_input
+        timeout: never
+      - id: media_mixer_input
+        timeout: never
+
+  - platform: resampler
+    id: announcement_resampler
+    output_speaker: announcement_mixer_input
+  - platform: resampler
+    id: media_resampler
+    output_speaker: media_mixer_input
+
+media_player:
+  - platform: speaker
+    id: media_out
+    name: None
+    volume_initial: 0.5
+    announcement_pipeline:
+      speaker: announcement_resampler
+      format: FLAC
+      sample_rate: 16000
+      num_channels: 1
+    media_pipeline:
+      speaker: media_resampler
+      format: FLAC
+      sample_rate: 16000
+      num_channels: 2
+
+switch:
   - platform: gpio
+    id: amp_enable
+    name: Speaker amplifier
+    pin: ${AMP_ENABLE}
+    restore_mode: ALWAYS_ON
+    entity_category: config
+
+  - platform: template
+    id: wake_word_enabled
+    name: Wake word
+    icon: mdi:account-voice
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_ON
+    entity_category: config
+    on_turn_on:
+      - if:
+          condition:
+            not: voice_assistant.is_running
+          then:
+            - micro_wake_word.start:
+    on_turn_off:
+      - micro_wake_word.stop:
+
+# --- Voice assistant -------------------------------------------------------------------------------
+
+micro_wake_word:
+  id: mww
+  microphone:
+    microphone: i2s_mic
+    channels: 0
+  models:
+    - model: okay_nabu
+  on_wake_word_detected:
+    - voice_assistant.start:
+        wake_word: !lambda return wake_word;
+
+voice_assistant:
+  id: va
+  microphone:
+    microphone: i2s_mic
+    channels: 0
+  media_player: media_out
+  micro_wake_word: mww
+  noise_suppression_level: 2
+  auto_gain: 31dBFS
+  volume_multiplier: 2.0
+  on_listening:
+    - light.turn_on: led_d4
+  on_end:
+    - light.turn_off: led_d4
+    - wait_until:
+        not: voice_assistant.is_running
+    - if:
+        condition:
+          switch.is_on: wake_word_enabled
+        then:
+          - micro_wake_word.start:
+  on_error:
+    - light.turn_off: led_d4
+
+light:
+  - platform: binary
+    id: led_d4
+    name: LED D4
+    output: led_d4_output
+
+output:
+  - platform: gpio
+    id: led_d4_output
     pin:
-      number: ${KEY2}
+      number: ${LED_D4}
       inverted: true
-      mode: INPUT_PULLUP
-    name: Volume Down
-    on_click:
-      - media_player.volume_down: media_out
+
+# --- Buttons ---------------------------------------------------------------------------------------
+
+binary_sensor:
+  # Push to talk; also works with the wake word switched off
   - platform: gpio
+    id: key1
+    name: Voice assistant
+    pin:
+      number: ${KEY1}
+      inverted: true
+    on_click:
+      - if:
+          condition: voice_assistant.is_running
+          then:
+            - voice_assistant.stop:
+          else:
+            - micro_wake_word.stop:
+            - voice_assistant.start:
+
+  - platform: gpio
+    id: key3
+    name: Play pause
     pin:
       number: ${KEY3}
       inverted: true
       mode: INPUT_PULLUP
-      allow_other_uses: true
-    name: Volume Up
     on_click:
-      - media_player.volume_up: media_out
+      - media_player.toggle: media_out
+
   - platform: gpio
+    id: key4
+    name: Volume down
     pin:
       number: ${KEY4}
       inverted: true
       mode: INPUT_PULLUP
-    name: Voice Assistant
-    id: echo_button
-    on_press:
-      - voice_assistant.start:
-    on_release:
-      - voice_assistant.stop:
     on_click:
-      - media_player.toggle: media_out
+      - media_player.volume_down: media_out
+
   - platform: gpio
+    id: key5
+    name: Volume up
     pin:
       number: ${KEY5}
       inverted: true
       mode: INPUT_PULLUP
-    name: Web Radio
     on_click:
-      - media_player.play_media: http://listener3.mp3.tb-group.fm/hb.mp3
-  - platform: gpio
-    pin:
-      number: GPIO39
-      inverted: true
-      mode:
-        input: true
-    name: "Jack Status"
+      - media_player.volume_up: media_out
 
-# voice assistant
-voice_assistant:
-  microphone: mic_id
-  speaker: speaker_out
-
-# I2S Audio
-i2s_audio:
-  i2s_lrclk_pin: 26
-  i2s_bclk_pin: 27
-
-microphone:
-  - platform: i2s_audio
-    adc_type: external
-    i2s_din_pin: 35
-    pdm: false
-    id: mic_id
-    bits_per_sample: 16bit
-
-media_player:
-  - platform: i2s_audio
-    id: media_out
-    name: Media Player
-    dac_type: external
-    i2s_dout_pin:
-      number: 25
-      allow_other_uses: true
-    mode: stereo
-    # on_play:
-    #   switch.turn_on: gpio_amp
-    # on_idle:
-    #   switch.turn_off: gpio_amp
-
-speaker:
-  - platform: i2s_audio
-    id: speaker_out
-    dac_type: external
-    i2s_dout_pin:
-      number: 25
-      allow_other_uses: true
-    mode: mono
-
-# AC101 (I2C)
-i2c:
-  sda: 33
-  scl: 32
-  scan: true
-
-ac101:
-  # address: 0x1a
-
-# Amplifier
-switch:
-  - platform: gpio
-    pin: 21
-    name: "AMP Switch"
-    id: gpio_amp
-    restore_mode: ALWAYS_ON
-
-light:
-  - platform: binary
-    name: "Test LED 1"
-    output: light_output_1
-  - platform: binary
-    name: "Test LED 2"
-    output: light_output_2
-
-output:
-  - id: light_output_1
-    platform: gpio
-    pin:
-      number: ${LED_D4}
-      inverted: true
-      allow_other_uses: true
-  - id: light_output_2
-    platform: gpio
-    pin:
-      number: ${LED_D5}
-      inverted: true
-      allow_other_uses: true
+  # Headphone detect: the pin differs between board revisions (GPIO39 or GPIO5), check yours first
+  # - platform: gpio
+  #   id: headphone_jack
+  #   name: Headphones
+  #   pin:
+  #     number: GPIO39
+  #     inverted: true
