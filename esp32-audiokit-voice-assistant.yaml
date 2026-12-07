@@ -218,24 +218,33 @@ script:
   # Workaround for i2s_audio full duplex on the ESP32 (ESPHome 2026.11): TX and RX of an I2S port
   # share one DMA enable bit, so stopping the speaker also stops the microphone (read errors with
   # ESP_ERR_TIMEOUT, no wake word anymore). Releasing the microphone and starting it again
-  # re-enables the DMA.
+  # re-enables the DMA. While music keeps the speaker running the DMA is fine, so the wake word just
+  # starts again; media_out's on_idle runs this script once more when the music ends.
   - id: restart_wake_word
     mode: restart
     then:
       - wait_until:
-          condition:
-            and:
-              - not: voice_assistant.is_running
-              - speaker.is_stopped: i2s_speaker
-      - micro_wake_word.stop:
+          not: voice_assistant.is_running
+      # After an announcement the speaker stops shortly after the pipeline ends
       - wait_until:
           condition:
-            not:
-              microphone.is_capturing: i2s_mic
+            speaker.is_stopped: i2s_speaker
           timeout: 2s
       - if:
           condition:
-            switch.is_on: wake_word_enabled
+            speaker.is_stopped: i2s_speaker
+          then:
+            - micro_wake_word.stop:
+            - wait_until:
+                condition:
+                  not:
+                    microphone.is_capturing: i2s_mic
+                timeout: 2s
+      - if:
+          condition:
+            and:
+              - switch.is_on: wake_word_enabled
+              - not: micro_wake_word.is_running
           then:
             - micro_wake_word.start:
 
@@ -265,8 +274,10 @@ voice_assistant:
   on_end:
     - light.turn_off: led_d4
     - script.execute: restart_wake_word
+  # Errors raised on the device (e.g. not-connected) come without on_end
   on_error:
     - light.turn_off: led_d4
+    - script.execute: restart_wake_word
 
 light:
   - platform: binary

@@ -82,7 +82,7 @@ class AC101 final : public audio_dac::AudioDac,
   bool set_mute_on() override { return this->set_mute_state_(true); }
   bool is_muted() override { return this->is_muted_; }
 
-  /// @brief Called by the speaker once the I2S clocks run; makes sure the PLL locked onto BCLK/MCLK
+  /// @brief Called by the speaker once the I2S clocks run; restarts the PLL if it does not lock onto BCLK/MCLK
   void on_audio_started() override;
 
   ////////////////////////
@@ -132,9 +132,8 @@ class AC101 final : public audio_dac::AudioDac,
   bool write_output_();
   bool write_mic_input_();
 
-  /// Restarts the PLL and waits up to timeout_ms for it to lock
-  bool restart_pll_(uint32_t timeout_ms);
-  bool wait_for_pll_lock_(uint32_t timeout_ms);
+  /// Restarts the PLL by toggling its enable bit
+  bool restart_pll_();
 
   bool write_reg_(uint8_t reg, uint16_t value);
   bool read_reg_(uint8_t reg, uint16_t *value);
