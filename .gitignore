@@ -10,3 +10,7 @@
 /secrets.yaml
 
 __pycache__
+
+# Datasheets and manuals (copyrighted, link them instead)
+*.pdf
+docs/datasheets/
