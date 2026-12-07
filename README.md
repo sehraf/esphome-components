@@ -16,18 +16,32 @@ Replace `main` with a specific tag or commit SHA if you want to pin a release.
 
 2) Copy files locally
 
-If you prefer to include the component files directly in your ESPHome configuration folder, copy the component directory (for example `dew_point`) into a `custom_components` subfolder alongside your main ESPHome YAML. The layout should look like:
+If you prefer to keep the component files in your ESPHome configuration folder, copy the component directory (for example `ac101`) into a `my_components` subfolder next to your ESPHome YAML. The layout should look like:
 
 ```
 /config
-  /custom_components
-    /dew_point
-      dew_point.h
-      dew_point.cpp
+  /my_components
+    /ac101
+      __init__.py
+      audio_dac.py
+      select.py
+      ac101.h
+      ac101.cpp
+      ac101_const.h
   your_esp_config.yaml
 ```
 
-Then use the same `sensor:` configuration shown earlier.
+Then point `external_components` at the local folder instead of GitHub:
+
+```yaml
+external_components:
+  - source:
+      type: local
+      path: my_components
+    components: [ac101]
+```
+
+The rest of the configuration is the same as shown in the component's section below.
 
 ## AC101
 Driver for the X-Powers AC101 audio codec, as found on the Ai-Thinker ESP32-A1S AudioKit. It is an
