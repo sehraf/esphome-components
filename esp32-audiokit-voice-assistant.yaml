@@ -184,6 +184,9 @@ media_player:
       format: FLAC
       sample_rate: 16000
       num_channels: 2
+    # Music stopping also stops the microphone DMA, see restart_wake_word
+    on_idle:
+      - script.execute: restart_wake_word
 
 switch:
   - platform: gpio
@@ -211,6 +214,31 @@ switch:
 
 # --- Voice assistant -------------------------------------------------------------------------------
 
+script:
+  # Workaround for i2s_audio full duplex on the ESP32 (ESPHome 2026.11): TX and RX of an I2S port
+  # share one DMA enable bit, so stopping the speaker also stops the microphone (read errors with
+  # ESP_ERR_TIMEOUT, no wake word anymore). Releasing the microphone and starting it again
+  # re-enables the DMA.
+  - id: restart_wake_word
+    mode: restart
+    then:
+      - wait_until:
+          condition:
+            and:
+              - not: voice_assistant.is_running
+              - speaker.is_stopped: i2s_speaker
+      - micro_wake_word.stop:
+      - wait_until:
+          condition:
+            not:
+              microphone.is_capturing: i2s_mic
+          timeout: 2s
+      - if:
+          condition:
+            switch.is_on: wake_word_enabled
+          then:
+            - micro_wake_word.start:
+
 micro_wake_word:
   id: mww
   microphone:
@@ -236,13 +264,7 @@ voice_assistant:
     - light.turn_on: led_d4
   on_end:
     - light.turn_off: led_d4
-    - wait_until:
-        not: voice_assistant.is_running
-    - if:
-        condition:
-          switch.is_on: wake_word_enabled
-        then:
-          - micro_wake_word.start:
+    - script.execute: restart_wake_word
   on_error:
     - light.turn_off: led_d4
 
