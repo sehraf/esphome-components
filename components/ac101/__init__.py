@@ -182,16 +182,21 @@ def final_validate_ac101(config: ConfigType) -> None:
         if entry.get(CONF_PLATFORM) == "i2s_audio"
         and my_id in (str(dac) for dac in _as_list(entry.get(CONF_AUDIO_DAC)))
     ]
+    buses = {str(bus[CONF_ID]): bus for bus in full_config.get("i2s_audio", [])}
+    if speakers:
+        bus_ids = {str(speaker[CONF_I2S_AUDIO_ID]) for speaker in speakers}
+    elif len(buses) == 1:
+        # Without a speaker the bus of the codec is only known when there is a single one
+        bus_ids = set(buses)
+    else:
+        bus_ids = set()
     if not speakers:
         _LOGGER.warning(
             "AC101 '%s' is not the 'audio_dac' of any i2s_audio speaker: volume and mute do not "
-            "reach the codec, and sample rate and bits per sample are not checked",
+            "reach the codec%s",
             my_id,
+            "" if bus_ids else ", and sample rate and bits per sample are not checked",
         )
-        return
-
-    buses = {str(bus[CONF_ID]): bus for bus in full_config.get("i2s_audio", [])}
-    bus_ids = {str(speaker[CONF_I2S_AUDIO_ID]) for speaker in speakers}
     microphones = [
         entry
         for entry in full_config.get("microphone", [])
@@ -231,7 +236,7 @@ def final_validate_ac101(config: ConfigType) -> None:
                 "(GPIO0 on the ESP32 AudioKit)",
                 path=[CONF_USE_MCLK],
             )
-        if not bus.get(CONF_FULL_DUPLEX, False):
+        if speakers and not bus.get(CONF_FULL_DUPLEX, False):
             _LOGGER.warning(
                 "i2s_audio bus '%s' is not 'full_duplex: true': a primary speaker may switch the "
                 "bus to the sample rate of the stream, while AC101 '%s' stays at %s Hz",

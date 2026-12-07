@@ -52,8 +52,10 @@ static constexpr uint32_t PLL_INPUT_MIN_HZ = 128000;
 static constexpr uint32_t PLL_INPUT_MAX_HZ = 24000000;
 // Highest f_in / M in the manual's PLL examples (19.2 MHz / 25)
 static constexpr uint32_t PLL_REFERENCE_MAX_HZ = 768000;
-// How long on_audio_started() waits for the PLL to lock, per attempt
-static constexpr uint32_t PLL_LOCK_TIMEOUT_MS = 10;
+// How long the PLL may take to lock after the audio clocks started, before (and after) a restart. The manual gives
+// no lock time; a low loop bandwidth and the 512 kHz BCLK reference at 16 kHz lock slowly.
+static constexpr uint32_t PLL_LOCK_TIMEOUT_MS = 100;
+static constexpr const char *PLL_LOCK_TIMEOUT_NAME = "pll_lock";
 
 struct SampleRateCode {
   uint32_t rate;
@@ -434,38 +436,33 @@ bool AC101::is_pll_locked() {
   return (pll_ctrl2 & AC101_PLL_LOCKED) != 0;
 }
 
-bool AC101::wait_for_pll_lock_(uint32_t timeout_ms) {
-  const uint32_t start = millis();
-  do {
-    if (this->is_pll_locked())
-      return true;
-    delay(1);
-  } while (millis() - start < timeout_ms);
-  return this->is_pll_locked();
-}
-
-bool AC101::restart_pll_(uint32_t timeout_ms) {
+bool AC101::restart_pll_() {
   AC101_ERROR_CHECK(this->update_reg_(AC101_PLL_CTRL2, AC101_PLL_EN, 0));
   delay(1);
   AC101_ERROR_CHECK(this->update_reg_(AC101_PLL_CTRL2, AC101_PLL_EN, AC101_PLL_EN));
-  return this->wait_for_pll_lock_(timeout_ms);
+  return true;
 }
 
 void AC101::on_audio_started() {
-  // With BCLK as PLL source there is no reference clock before the speaker starts, so check the lock here
-  if (!this->setup_complete_ || !this->pll_used_)
+  // With BCLK as PLL source there is no reference clock before the I2S clocks start. The PLL locks on its own once
+  // they run; only restart it if it still has not locked after a generous delay, without blocking the main loop.
+  if (!this->setup_complete_ || !this->pll_used_ || this->is_pll_locked())
     return;
-  if (this->wait_for_pll_lock_(PLL_LOCK_TIMEOUT_MS)) {
-    ESP_LOGV(TAG, "PLL locked");
-    return;
-  }
-  ESP_LOGD(TAG, "PLL not locked after the audio clocks started, restarting it");
-  if (this->restart_pll_(PLL_LOCK_TIMEOUT_MS)) {
-    ESP_LOGD(TAG, "PLL locked after restart");
-    return;
-  }
-  ESP_LOGW(TAG, "PLL did not lock; is %s running at %" PRIu32 " Hz?", this->use_mclk_ ? "MCLK" : "BCLK",
-           this->pll_input_hz_);
+  this->set_timeout(PLL_LOCK_TIMEOUT_NAME, PLL_LOCK_TIMEOUT_MS, [this]() {
+    if (this->is_pll_locked())
+      return;
+    ESP_LOGD(TAG, "PLL not locked after the audio clocks started, restarting it");
+    if (!this->restart_pll_())
+      return;
+    this->set_timeout(PLL_LOCK_TIMEOUT_NAME, PLL_LOCK_TIMEOUT_MS, [this]() {
+      if (this->is_pll_locked()) {
+        ESP_LOGD(TAG, "PLL locked after restart");
+      } else {
+        ESP_LOGW(TAG, "PLL did not lock; is %s running at %" PRIu32 " Hz?", this->use_mclk_ ? "MCLK" : "BCLK",
+                 this->pll_input_hz_);
+      }
+    });
+  });
 }
 
 }  // namespace esphome::ac101
